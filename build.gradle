@@ -204,17 +204,59 @@ tasks.register('generateDiscs') {
         String ffmpegBin = null
         if (hasNonOgg) {
             def ffmpegCandidates = ['ffmpeg', 'ffmpeg.exe']
-            ffmpegBin = ffmpegCandidates.find { candidate ->
-                try {
-                    def proc = new ProcessBuilder(candidate, '-version').redirectErrorStream(true).start()
-                    int code = proc.waitFor()
-                    return code == 0
-                } catch (Exception ignored) {
-                    return false
+            def detectFfmpeg = {
+                ffmpegCandidates.find { candidate ->
+                    try {
+                        def proc = new ProcessBuilder(candidate, '-version').redirectErrorStream(true).start()
+                        int code = proc.waitFor()
+                        return code == 0
+                    } catch (Exception ignored) {
+                        return false
+                    }
                 }
             }
+
+            ffmpegBin = detectFfmpeg()
             if (!ffmpegBin) {
-                throw new GradleException('Non-OGG files found but ffmpeg is not available in PATH. Install ffmpeg or provide .ogg files.')
+                boolean isWindows = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('windows')
+                if (isWindows) {
+                    println ''
+                    println 'ffmpeg no esta instalado y hay archivos que requieren conversion (mp3/flac/wav/m4a/aac/opus).'
+                    println 'Quieres instalar ffmpeg automaticamente con winget ahora? (si/no)'
+
+                    String answer = null
+                    if (System.console() != null) {
+                        answer = System.console().readLine('> ')
+                    } else {
+                        try {
+                            answer = new BufferedReader(new InputStreamReader(System.in)).readLine()
+                        } catch (Exception ignored) {
+                            answer = null
+                        }
+                    }
+
+                    String normalizedAnswer = (answer ?: '').trim().toLowerCase(Locale.ROOT)
+                    boolean accepted = ['s', 'si', 'y', 'yes'].contains(normalizedAnswer)
+
+                    if (accepted) {
+                        println 'Instalando ffmpeg con winget (Gyan.FFmpeg)...'
+                        def installProc = new ProcessBuilder('cmd', '/c', 'winget', 'install', 'Gyan.FFmpeg', '--accept-source-agreements', '--accept-package-agreements')
+                                .redirectErrorStream(true)
+                                .start()
+                        String installOutput = installProc.inputStream.getText('UTF-8')
+                        int installCode = installProc.waitFor()
+                        println installOutput
+                        if (installCode != 0) {
+                            throw new GradleException('No se pudo instalar ffmpeg con winget. Instala manualmente y vuelve a ejecutar generateDiscs.')
+                        }
+
+                        ffmpegBin = detectFfmpeg()
+                    }
+                }
+            }
+
+            if (!ffmpegBin) {
+                throw new GradleException('Non-OGG files found but ffmpeg is not available in PATH. Install ffmpeg (Windows: winget install Gyan.FFmpeg) or provide .ogg files.')
             }
         }
 

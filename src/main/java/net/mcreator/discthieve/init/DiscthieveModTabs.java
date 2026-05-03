@@ -21,14 +21,8 @@ import net.mcreator.discthieve.DiscthieveMod;
 public class DiscthieveModTabs {
 	public static final DeferredRegister<CreativeModeTab> REGISTRY = DeferredRegister.create(Registries.CREATIVE_MODE_TAB, DiscthieveMod.MODID);
 	public static final DeferredHolder<CreativeModeTab, CreativeModeTab> DISC_THIEVE = REGISTRY.register("disc_thieve",
-			() -> CreativeModeTab.builder().title(Component.translatable("item_group.discthieve.disc_thieve")).icon(() -> new ItemStack(DiscthieveModItems.ABRACADABRA.get())).displayItems((parameters, tabData) -> {
-				tabData.accept(DiscthieveModItems.ABRACADABRA.get());
-				tabData.accept(DiscthieveModItems.DANCE.get());
-				tabData.accept(DiscthieveModItems.RITE.get());
-				tabData.accept(DiscthieveModItems.PUNK.get());
-				tabData.accept(DiscthieveModItems.DAWGS.get());
-				tabData.accept(DiscthieveModItems.RAVE.get());
-				tabData.accept(DiscthieveModItems.YEZZIR.get());
+			() -> CreativeModeTab.builder().title(Component.translatable("item_group.discthieve.disc_thieve")).icon(() -> new ItemStack(DiscthieveModItems.RANDOM_DISC.get())).displayItems((parameters, tabData) -> {
+				// Keep at least one stable item in the tab; generated discs are appended at runtime.
 				tabData.accept(DiscthieveModItems.RANDOM_DISC.get());
 			}).build());
 
