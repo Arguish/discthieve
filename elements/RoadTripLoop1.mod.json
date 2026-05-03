@@ -15,7 +15,7 @@
         "animations": [
             
         ],
-        "name": "Fantastic (demo version) (from the series Arcane League of Legends)",
+        "name": "Road Trip Loop 1",
         "rarity": "COMMON",
         "creativeTabs": [
             {
@@ -72,10 +72,10 @@
         "animation": "none",
         "isMusicDisc": true,
         "musicDiscMusic": {
-            "value": "CUSTOM:fantastic_demo_version_from_the_series_arcane_league_of_legends"
+            "value": "CUSTOM:road_trip_loop_1"
         },
-        "musicDiscDescription": "King Princess, Arcane, League of Legends - Fantastic (demo version) (from the series Arcane League of Legends)",
-        "musicDiscLengthInTicks": 3000,
+        "musicDiscDescription": "FiftySounds - Road Trip Loop 1",
+        "musicDiscLengthInTicks": 600,
         "musicDiscAnalogOutput": 0,
         "providedBannerPatterns": [
             

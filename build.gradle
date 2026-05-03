@@ -263,7 +263,16 @@ tasks.register('generateDiscs') {
             ])
         }
 
-        final File templateElementFile = root.resolve('elements/Dance.mod.json').toFile()
+        File templateElementFile = root.resolve('elements/RoadTripLoop1.mod.json').toFile()
+        if (!templateElementFile.exists()) {
+            templateElementFile = root.resolve('elements/Dance.mod.json').toFile()
+        }
+        if (!templateElementFile.exists()) {
+            File[] candidates = root.resolve('elements').toFile().listFiles({ dir, name -> name.endsWith('.mod.json') } as FilenameFilter)
+            if (candidates != null && candidates.length > 0) {
+                templateElementFile = candidates[0]
+            }
+        }
         final File mcreatorFile = root.resolve('discthieve.mcreator').toFile()
         final File soundsJsonFile = root.resolve("src/main/resources/assets/${modId}/sounds.json").toFile()
         final File langFile = root.resolve("src/main/resources/assets/${modId}/lang/en_us.json").toFile()
@@ -276,10 +285,14 @@ tasks.register('generateDiscs') {
         final File mcreatorItemsJava = root.resolve('src/main/java/net/mcreator/discthieve/init/DiscthieveModItems.java').toFile()
         final File mcreatorSoundsJava = root.resolve('src/main/java/net/mcreator/discthieve/init/DiscthieveModSounds.java').toFile()
 
-        [templateElementFile, mcreatorFile, soundsJsonFile, langFile, lootTableFile].each {
+        [mcreatorFile, soundsJsonFile, langFile, lootTableFile].each {
             if (!it.exists()) {
                 throw new GradleException("Required file not found: ${it}")
             }
+        }
+
+        if (!templateElementFile.exists()) {
+            throw new GradleException("Required element template file not found in elements/*.mod.json")
         }
 
         def backupStamp = System.currentTimeMillis().toString()
@@ -534,10 +547,12 @@ tasks.register('generateDiscs') {
         }
 
         Set<String> currentGeneratedIds = processedDiscs.collect { it.registry }.toSet()
+        Set<String> protectedSoundIds = ['ad', 'as', 'av'] as Set<String>
+
         Set<String> staleGeneratedIds = soundsJson.keySet()
-                .collect { it.toString() }
-                .findAll { !mcreatorRegisteredSoundIds.contains(it) && !currentGeneratedIds.contains(it) }
-                .toSet()
+            .collect { it.toString() }
+            .findAll { !currentGeneratedIds.contains(it) && !protectedSoundIds.contains(it) }
+            .toSet()
 
         staleGeneratedIds.each { staleId ->
             def oldSoundDef = soundsJson[staleId]
@@ -563,15 +578,64 @@ tasks.register('generateDiscs') {
             enUsMap.remove("subtitles.${staleId}")
 
             def removedModElements = modElements.findAll {
-                it instanceof Map && it.type == 'item' && it.registry_name == staleId
+                if (!(it instanceof Map) || it.type != 'item') {
+                    return false
+                }
+
+                String registryName = (it.registry_name ?: '').toString()
+                if (registryName == staleId) {
+                    return true
+                }
+
+                String elemName = (it.name ?: '').toString()
+                if (!elemName) {
+                    return false
+                }
+
+                File elemFile = elementsDir.toPath().resolve("${elemName}.mod.json").toFile()
+                if (!elemFile.exists()) {
+                    return false
+                }
+
+                try {
+                    def parsedElem = readJson(elemFile)
+                    String musicRef = parsedElem?.definition?.musicDiscMusic?.value?.toString()
+                    return musicRef == "CUSTOM:${staleId}"
+                } catch (Exception ignored) {
+                    return false
+                }
             }
             removedModElements.each { elem ->
                 String elemName = (elem.name ?: '').toString()
+                String elemRegistry = (elem.registry_name ?: '').toString()
                 if (elemName) {
                     musicDiscTag.remove("~CUSTOM:${elemName}")
                     File elemFile = elementsDir.toPath().resolve("${elemName}.mod.json").toFile()
                     if (elemFile.exists()) {
                         elemFile.delete()
+                    }
+                }
+
+                if (elemRegistry && elemRegistry != staleId) {
+                    langJson.remove("item.${modId}.${elemRegistry}")
+                    langJson.remove("item.${modId}.${elemRegistry}.desc")
+                    langJson.remove("subtitles.${elemRegistry}")
+                    enUsMap.remove("item.${modId}.${elemRegistry}")
+                    enUsMap.remove("item.${modId}.${elemRegistry}.desc")
+                    enUsMap.remove("subtitles.${elemRegistry}")
+
+                    lootEntries.removeAll {
+                        it instanceof Map && it.name == "${modId}:${elemRegistry}"
+                    }
+
+                    File elemModel = modelsDir.toPath().resolve("${elemRegistry}.json").toFile()
+                    if (elemModel.exists()) {
+                        elemModel.delete()
+                    }
+
+                    File elemJukebox = jukeboxDir.toPath().resolve("${elemRegistry}.json").toFile()
+                    if (elemJukebox.exists()) {
+                        elemJukebox.delete()
                     }
                 }
             }
@@ -613,6 +677,58 @@ tasks.register('generateDiscs') {
             }
         }
 
+        Set<String> orphanMusicDiscRegistries = modElements
+                .findAll {
+                    it instanceof Map &&
+                    it.type == 'item' &&
+                    it.registry_name &&
+                    (it.metadata?.files instanceof List) &&
+                    ((List) it.metadata.files).any { f -> f?.toString()?.contains('/jukebox_song/') }
+                }
+                .collect { it.registry_name.toString() }
+                .findAll { !currentGeneratedIds.contains(it) }
+                .toSet()
+
+        orphanMusicDiscRegistries.each { orphanRegistry ->
+            langJson.remove("item.${modId}.${orphanRegistry}")
+            langJson.remove("item.${modId}.${orphanRegistry}.desc")
+            langJson.remove("subtitles.${orphanRegistry}")
+            enUsMap.remove("item.${modId}.${orphanRegistry}")
+            enUsMap.remove("item.${modId}.${orphanRegistry}.desc")
+            enUsMap.remove("subtitles.${orphanRegistry}")
+
+            def orphanElements = modElements.findAll {
+                it instanceof Map && it.type == 'item' && it.registry_name == orphanRegistry
+            }
+            orphanElements.each { elem ->
+                String elemName = (elem.name ?: '').toString()
+                if (elemName) {
+                    musicDiscTag.remove("~CUSTOM:${elemName}")
+                    File elemFile = elementsDir.toPath().resolve("${elemName}.mod.json").toFile()
+                    if (elemFile.exists()) {
+                        elemFile.delete()
+                    }
+                }
+            }
+            modElements.removeAll(orphanElements)
+
+            lootEntries.removeAll {
+                it instanceof Map && it.name == "${modId}:${orphanRegistry}"
+            }
+
+            File orphanModel = modelsDir.toPath().resolve("${orphanRegistry}.json").toFile()
+            if (orphanModel.exists()) {
+                orphanModel.delete()
+            }
+
+            File orphanJukebox = jukeboxDir.toPath().resolve("${orphanRegistry}.json").toFile()
+            if (orphanJukebox.exists()) {
+                orphanJukebox.delete()
+            }
+
+            soundElements.removeAll { it instanceof Map && it.name == orphanRegistry }
+        }
+
         Set<String> activeSoundIds = soundsJson.keySet().collect { it.toString() }.toSet()
         Set<String> orphanLangIds = new LinkedHashSet<>()
         langJson.keySet().each { key ->
@@ -634,6 +750,47 @@ tasks.register('generateDiscs') {
             enUsMap.remove("item.${modId}.${orphanId}")
             enUsMap.remove("item.${modId}.${orphanId}.desc")
             enUsMap.remove("subtitles.${orphanId}")
+        }
+
+        Set<String> validItemLangIds = modElements
+                .findAll { it instanceof Map && it.type == 'item' && it.registry_name }
+                .collect { it.registry_name.toString() }
+                .toSet()
+
+        def staleItemLangKeys = langJson.keySet().findAll { key ->
+            String k = key.toString()
+            if (!k.startsWith("item.${modId}.")) {
+                return false
+            }
+            String suffix = k.substring("item.${modId}.".length())
+            String id = suffix.endsWith('.desc') ? suffix.substring(0, suffix.length() - 5) : suffix
+            return !validItemLangIds.contains(id)
+        }
+        staleItemLangKeys.each { langJson.remove(it) }
+
+        def staleEnUsKeys = enUsMap.keySet().findAll { key ->
+            String k = key.toString()
+            if (!k.startsWith("item.${modId}.")) {
+                return false
+            }
+            String suffix = k.substring("item.${modId}.".length())
+            String id = suffix.endsWith('.desc') ? suffix.substring(0, suffix.length() - 5) : suffix
+            return !validItemLangIds.contains(id)
+        }
+        staleEnUsKeys.each { enUsMap.remove(it) }
+
+        Set<String> activeSubtitleIds = soundsJson.keySet().collect { it.toString() }.toSet()
+        langJson.keySet().findAll { it.toString().startsWith('subtitles.') }.each { key ->
+            String id = key.toString().substring('subtitles.'.length())
+            if (!activeSubtitleIds.contains(id)) {
+                langJson.remove(key)
+            }
+        }
+        enUsMap.keySet().findAll { it.toString().startsWith('subtitles.') }.each { key ->
+            String id = key.toString().substring('subtitles.'.length())
+            if (!activeSubtitleIds.contains(id)) {
+                enUsMap.remove(key)
+            }
         }
 
         mcreator.mod_elements = modElements
