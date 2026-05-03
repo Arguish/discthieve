@@ -22,6 +22,7 @@ import net.mcreator.discthieve.init.DiscthieveModTabs;
 import net.mcreator.discthieve.init.DiscthieveModSounds;
 import net.mcreator.discthieve.init.DiscthieveModItems;
 import net.mcreator.discthieve.init.DiscthieveModEntities;
+import net.mcreator.discthieve.init.GeneratedDiscsRegistry;
 
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.Queue;
@@ -40,6 +41,7 @@ public class DiscthieveMod {
 
 	public DiscthieveMod(IEventBus modEventBus) {
 		// Start of user code block mod constructor
+		GeneratedDiscsRegistry.register(modEventBus);
 		// End of user code block mod constructor
 		NeoForge.EVENT_BUS.register(this);
 		modEventBus.addListener(this::registerNetworking);

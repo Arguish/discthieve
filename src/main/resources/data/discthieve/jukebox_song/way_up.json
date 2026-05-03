@@ -1,0 +1,8 @@
+{
+    "comparator_output": 0,
+    "description": {
+        "translate": "item.discthieve.way_up.desc"
+    },
+    "length_in_seconds": 154,
+    "sound_event": "discthieve:way_up"
+}

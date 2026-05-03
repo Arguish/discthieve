@@ -1,0 +1,8 @@
+{
+    "comparator_output": 0,
+    "description": {
+        "translate": "item.discthieve.scared_of_the_dark.desc"
+    },
+    "length_in_seconds": 233,
+    "sound_event": "discthieve:scared_of_the_dark"
+}

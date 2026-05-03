@@ -1,0 +1,8 @@
+{
+    "comparator_output": 0,
+    "description": {
+        "translate": "item.discthieve.start_a_riot.desc"
+    },
+    "length_in_seconds": 171,
+    "sound_event": "discthieve:start_a_riot"
+}

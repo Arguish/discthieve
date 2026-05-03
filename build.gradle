@@ -1,10 +1,43 @@
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'net.jthink:jaudiotagger:3.0.1'
+    }
+}
+
 plugins {
     id 'eclipse'
     id 'net.neoforged.moddev' version '2.0.141'
 }
 
-version = '1.0'
-base.archivesName = "modid"
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+import org.jaudiotagger.audio.AudioFileIO
+import org.jaudiotagger.tag.FieldKey
+
+import java.text.Normalizer
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+
+import groovy.io.FileType
+
+def mcreatorWorkspaceFile = file('discthieve.mcreator')
+def mcreatorWorkspaceSettings = [:]
+if (mcreatorWorkspaceFile.exists()) {
+    def parsedWorkspace = new JsonSlurper().parseText(mcreatorWorkspaceFile.getText('UTF-8'))
+    mcreatorWorkspaceSettings = (Map) (parsedWorkspace.workspaceSettings ?: [:])
+}
+
+def workspaceModId = (mcreatorWorkspaceSettings.modid ?: 'modid').toString()
+def workspaceVersion = (mcreatorWorkspaceSettings.version ?: '1.0.0').toString()
+def workspaceGenerator = (mcreatorWorkspaceSettings.currentGenerator ?: 'neoforge-1.21.1').toString()
+
+version = workspaceVersion
+base.archivesName = workspaceModId
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
@@ -41,6 +74,659 @@ neoForge {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8' // Use the UTF-8 charset for Java compilation
+}
+
+tasks.named('jar', Jar).configure {
+    archiveClassifier = workspaceGenerator
+}
+
+def basicSanitize = { String raw ->
+    return (raw ?: '')
+            .replaceAll(/[\u2010\u2011\u2012\u2013\u2014\u2015]/, '-')
+            .replaceAll(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/, ' ')
+            .replaceAll(/[_\-]+/, ' ')
+            .replaceAll(/\s+/, ' ')
+            .trim()
+}
+
+def asciiFold = { String raw ->
+    String decomposed = Normalizer.normalize(raw ?: '', Normalizer.Form.NFKD)
+    return decomposed
+            .replaceAll(/\p{M}+/, '')
+            .replaceAll(/[ß]/, 'ss')
+            .replaceAll(/[Ææ]/, 'ae')
+            .replaceAll(/[Œœ]/, 'oe')
+            .replaceAll(/[Øø]/, 'o')
+            .replaceAll(/[Ðð]/, 'd')
+            .replaceAll(/[Þþ]/, 'th')
+            .replaceAll(/[Łł]/, 'l')
+            .replaceAll(/[Đđ]/, 'd')
+}
+
+def normalizeToken = { String raw, String fallback ->
+    String folded = asciiFold(basicSanitize(raw))
+    def normalized = folded
+            .toLowerCase(Locale.ROOT)
+            .replaceAll(/[^a-z0-9]+/, '_')
+            .replaceAll(/_+/, '_')
+            .replaceAll(/^_+|_+$/, '')
+    return normalized ? normalized : fallback
+}
+
+def toPascalCase = { String raw, String fallback ->
+    def token = normalizeToken(raw, fallback)
+    def parts = token.split('_').findAll { !it.isBlank() }
+    def value = parts.collect { it.substring(0, 1).toUpperCase(Locale.ROOT) + it.substring(1) }.join('')
+    if (!value) {
+        value = fallback
+    }
+    if (value.substring(0, 1).matches(/[0-9]/)) {
+        value = "Disc${value}"
+    }
+    return value
+}
+
+def parseFromFileName = { String nameWithoutExt ->
+    String cleaned = basicSanitize(nameWithoutExt)
+            .replaceAll(/\s*\([^)]*\)\s*$/, '')
+            .trim()
+    def pieces = cleaned.split(/\s+-\s+/, 2)
+    if (pieces.length == 2) {
+        return [artist: pieces[0].trim(), title: pieces[1].trim()]
+    }
+    return [artist: '', title: cleaned]
+}
+
+def normalizeDisplayText = { String raw, String fallback ->
+    String cleaned = basicSanitize(raw)
+    return cleaned ?: fallback
+}
+
+def readJson = { File file ->
+    return new JsonSlurper().parseText(file.getText('UTF-8'))
+}
+
+def writeJson = { File file, Object payload ->
+    file.parentFile.mkdirs()
+    file.setText(JsonOutput.prettyPrint(JsonOutput.toJson(payload)) + '\n', 'UTF-8')
+}
+
+def deepClone = { Object payload ->
+    return new JsonSlurper().parseText(JsonOutput.toJson(payload))
+}
+
+def javaStringLiteral = { String raw ->
+    return (raw ?: '')
+            .replace('\\', '\\\\')
+            .replace('"', '\\"')
+}
+
+tasks.register('generateDiscs') {
+    group = 'mcreator automation'
+    description = 'Generates music discs from /musica audio files (ogg/mp3/flac/...) and syncs MCreator/resources metadata.'
+    final Path workspaceRoot = layout.projectDirectory.asFile.toPath()
+
+    doLast {
+        final String modId = 'discthieve'
+        final Path root = workspaceRoot
+        final File musicDir = root.resolve('musica').toFile()
+
+        if (!musicDir.exists()) {
+            musicDir.mkdirs()
+            println "Created folder: ${musicDir}. Place .ogg files and run this task again."
+            return
+        }
+
+        Set<String> supportedExtensions = ['ogg', 'mp3', 'flac', 'wav', 'm4a', 'aac', 'opus'] as Set<String>
+        List<File> sourceAudioFiles = []
+        musicDir.eachFileRecurse(FileType.FILES) { f ->
+            String fileName = f.name
+            int dotIdx = fileName.lastIndexOf('.')
+            if (dotIdx <= 0) {
+                return
+            }
+            String ext = fileName.substring(dotIdx + 1).toLowerCase(Locale.ROOT)
+            if (supportedExtensions.contains(ext)) {
+                sourceAudioFiles.add(f)
+            }
+        }
+
+        sourceAudioFiles.sort { a, b ->
+            a.toPath().toString().toLowerCase(Locale.ROOT) <=> b.toPath().toString().toLowerCase(Locale.ROOT)
+        }
+
+        if (sourceAudioFiles.isEmpty()) {
+            println "No compatible audio files found in ${musicDir} (supported: ${supportedExtensions})."
+            return
+        }
+
+        boolean hasNonOgg = sourceAudioFiles.any { !it.name.toLowerCase(Locale.ROOT).endsWith('.ogg') }
+        String ffmpegBin = null
+        if (hasNonOgg) {
+            def ffmpegCandidates = ['ffmpeg', 'ffmpeg.exe']
+            ffmpegBin = ffmpegCandidates.find { candidate ->
+                try {
+                    def proc = new ProcessBuilder(candidate, '-version').redirectErrorStream(true).start()
+                    int code = proc.waitFor()
+                    return code == 0
+                } catch (Exception ignored) {
+                    return false
+                }
+            }
+            if (!ffmpegBin) {
+                throw new GradleException('Non-OGG files found but ffmpeg is not available in PATH. Install ffmpeg or provide .ogg files.')
+            }
+        }
+
+        final File conversionDir = root.resolve('build/tmp/generateDiscs-converted').toFile()
+        if (conversionDir.exists()) {
+            conversionDir.deleteDir()
+        }
+        conversionDir.mkdirs()
+
+        List<Map<String, Object>> inputTracks = []
+        sourceAudioFiles.eachWithIndex { File sourceFile, int index ->
+            String sourceName = sourceFile.name
+            int dotIdx = sourceName.lastIndexOf('.')
+            String ext = dotIdx > 0 ? sourceName.substring(dotIdx + 1).toLowerCase(Locale.ROOT) : ''
+
+            File oggInput
+            if (ext == 'ogg') {
+                oggInput = sourceFile
+            } else {
+                String conversionBase = normalizeToken(sourceName.substring(0, dotIdx), "track_${index + 1}")
+                File converted = conversionDir.toPath().resolve("${conversionBase}_${index + 1}.ogg").toFile()
+                def cmd = [
+                        ffmpegBin,
+                        '-hide_banner',
+                        '-loglevel', 'error',
+                        '-y',
+                        '-i', sourceFile.absolutePath,
+                        '-vn',
+                        '-c:a', 'libvorbis',
+                        '-q:a', '5',
+                        converted.absolutePath
+                ]
+                def proc = new ProcessBuilder(cmd).redirectErrorStream(true).start()
+                String output = proc.inputStream.getText('UTF-8')
+                int code = proc.waitFor()
+                if (code != 0 || !converted.exists()) {
+                    throw new GradleException("ffmpeg conversion failed for ${sourceFile}: ${output}")
+                }
+                oggInput = converted
+            }
+
+            inputTracks.add([
+                    sourceFile: sourceFile,
+                    oggInput  : oggInput,
+                    index     : index
+            ])
+        }
+
+        final File templateElementFile = root.resolve('elements/Dance.mod.json').toFile()
+        final File mcreatorFile = root.resolve('discthieve.mcreator').toFile()
+        final File soundsJsonFile = root.resolve("src/main/resources/assets/${modId}/sounds.json").toFile()
+        final File langFile = root.resolve("src/main/resources/assets/${modId}/lang/en_us.json").toFile()
+        final File lootTableFile = root.resolve("src/main/resources/data/${modId}/loot_table/entities/discs_loot.json").toFile()
+        final File soundsDir = root.resolve("src/main/resources/assets/${modId}/sounds").toFile()
+        final File modelsDir = root.resolve("src/main/resources/assets/${modId}/models/item").toFile()
+        final File jukeboxDir = root.resolve("src/main/resources/data/${modId}/jukebox_song").toFile()
+        final File elementsDir = root.resolve('elements').toFile()
+        final File generatedRegistryJava = root.resolve('src/main/java/net/mcreator/discthieve/init/GeneratedDiscsRegistry.java').toFile()
+        final File mcreatorItemsJava = root.resolve('src/main/java/net/mcreator/discthieve/init/DiscthieveModItems.java').toFile()
+        final File mcreatorSoundsJava = root.resolve('src/main/java/net/mcreator/discthieve/init/DiscthieveModSounds.java').toFile()
+
+        [templateElementFile, mcreatorFile, soundsJsonFile, langFile, lootTableFile].each {
+            if (!it.exists()) {
+                throw new GradleException("Required file not found: ${it}")
+            }
+        }
+
+        def backupStamp = System.currentTimeMillis().toString()
+        def backupRoot = root.resolve("build/tmp/generateDiscs-backups/${backupStamp}").toFile()
+        backupRoot.mkdirs()
+
+        [mcreatorFile, soundsJsonFile, langFile, lootTableFile].each { source ->
+            Path rel = root.relativize(source.toPath())
+            File target = backupRoot.toPath().resolve(rel).toFile()
+            target.parentFile.mkdirs()
+            Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+
+        def templateElement = readJson(templateElementFile)
+        def mcreator = readJson(mcreatorFile)
+        def soundsJson = readJson(soundsJsonFile)
+        def langJson = readJson(langFile)
+        def lootJson = readJson(lootTableFile)
+
+        def modElements = (List) (mcreator.mod_elements ?: [])
+        def soundElements = (List) (mcreator.sound_elements ?: [])
+        def tagElements = (Map) (mcreator.tag_elements ?: [:])
+        def languageMap = (Map) (mcreator.language_map ?: [:])
+        def enUsMap = (Map) (languageMap.en_us ?: [:])
+        def musicDiscTag = (List) (tagElements['ITEMS:minecraft:music_discs'] ?: [])
+
+        def lootPool = ((List) lootJson.pools).find { it.entries instanceof List }
+        if (lootPool == null) {
+            throw new GradleException("Could not find loot pool entries in ${lootTableFile}")
+        }
+        def lootEntries = (List) lootPool.entries
+
+        Set<String> usedRegistryIds = new LinkedHashSet<>()
+        modElements.each { entry ->
+            if (entry instanceof Map && entry.type == 'item' && entry.registry_name) {
+                usedRegistryIds.add(entry.registry_name.toString())
+            }
+        }
+
+        def parseRegisteredIds = { File javaFile ->
+            if (!javaFile.exists()) {
+                return [] as Set<String>
+            }
+            def text = javaFile.getText('UTF-8')
+            def matcher = (text =~ /register\("([a-z0-9_]+)"/)
+            Set<String> ids = new LinkedHashSet<>()
+            matcher.each { ids.add(it[1]) }
+            return ids
+        }
+
+        Set<String> mcreatorRegisteredItemIds = parseRegisteredIds(mcreatorItemsJava)
+        Set<String> mcreatorRegisteredSoundIds = parseRegisteredIds(mcreatorSoundsJava)
+
+        Set<String> currentLootItemNames = lootEntries
+                .findAll { it instanceof Map && it.name }
+                .collect { it.name.toString() }
+                .toSet()
+
+        List<Map<String, String>> processedDiscs = []
+
+        int createdCount = 0
+        int updatedCount = 0
+        int skippedCount = 0
+        int cleanedCount = 0
+
+        inputTracks.each { track ->
+            try {
+                File sourceFile = (File) track.sourceFile
+                File oggFile = (File) track.oggInput
+                int idx = (int) track.index
+
+                String sourceName = sourceFile.name
+                int sourceDotIdx = sourceName.lastIndexOf('.')
+                def parsedName = parseFromFileName(sourceDotIdx > 0 ? sourceName.substring(0, sourceDotIdx) : sourceName)
+
+                def audio
+                try {
+                    audio = AudioFileIO.read(sourceFile)
+                } catch (Exception ignored) {
+                    audio = AudioFileIO.read(oggFile)
+                }
+                def tag = audio.tag
+
+                String titleTag = (tag?.getFirst(FieldKey.TITLE) ?: '').trim()
+                String artistTag = (tag?.getFirst(FieldKey.ARTIST) ?: '').trim()
+
+                String title = normalizeDisplayText(titleTag ?: parsedName.title, "Track ${idx + 1}")
+                String artist = normalizeDisplayText(artistTag ?: parsedName.artist, '')
+                if (!title) {
+                    skippedCount++
+                    println "Skipping ${oggFile.name}: missing title metadata and invalid filename fallback."
+                    return
+                }
+
+                int durationSeconds = Math.max(1, (audio.audioHeader?.trackLength ?: 1) as int)
+                int durationTicks = durationSeconds * 20
+
+                String baseRegistry = normalizeToken(titleTag, '')
+                if (!baseRegistry) {
+                    baseRegistry = normalizeToken(parsedName.title, '')
+                }
+                if (!baseRegistry) {
+                    baseRegistry = normalizeToken(sourceDotIdx > 0 ? sourceName.substring(0, sourceDotIdx) : sourceName, '')
+                }
+                if (!baseRegistry) {
+                    baseRegistry = "track_${idx + 1}"
+                }
+
+                String existingRegistryByDisplay = usedRegistryIds.find { existingRegistry ->
+                    enUsMap["item.${modId}.${existingRegistry}"] == title
+                }
+
+                if (existingRegistryByDisplay) {
+                    baseRegistry = existingRegistryByDisplay
+                }
+
+                String registry = baseRegistry
+                int suffix = 2
+                while (usedRegistryIds.contains(registry)) {
+                    File existingJukebox = jukeboxDir.toPath().resolve("${registry}.json").toFile()
+                    if (existingJukebox.exists()) {
+                        break
+                    }
+                    registry = "${baseRegistry}_${suffix}"
+                    suffix++
+                }
+                usedRegistryIds.add(registry)
+
+                String artistToken = normalizeToken(artist, 'unknown_artist')
+                String titleToken = normalizeToken(title, registry)
+                String soundBase = "${artistToken}_-_${titleToken}"
+                String elementName = toPascalCase(registry, "Disc${idx + 1}")
+                String displayName = title
+                String description = artist ? "${artist} - ${title}" : title
+
+                File soundTarget = soundsDir.toPath().resolve("${soundBase}.ogg").toFile()
+                soundTarget.parentFile.mkdirs()
+                Files.copy(oggFile.toPath(), soundTarget.toPath(), StandardCopyOption.REPLACE_EXISTING)
+
+                soundsJson[registry] = [
+                        subtitle: "subtitles.${registry}",
+                        sounds  : [[name: "${modId}:${soundBase}", stream: true]]
+                ]
+
+                File jukeboxFile = jukeboxDir.toPath().resolve("${registry}.json").toFile()
+                writeJson(jukeboxFile, [
+                        comparator_output: 0,
+                        description      : [translate: "item.${modId}.${registry}.desc"],
+                        length_in_seconds: durationSeconds,
+                        sound_event      : "${modId}:${registry}"
+                ])
+
+                File modelFile = modelsDir.toPath().resolve("${registry}.json").toFile()
+                writeJson(modelFile, [
+                        parent  : 'item/generated',
+                        textures: [layer0: "${modId}:item/cdico"]
+                ])
+
+                langJson["item.${modId}.${registry}"] = displayName
+                langJson["item.${modId}.${registry}.desc"] = description
+                langJson["subtitles.${registry}"] = ''
+
+                enUsMap["item.${modId}.${registry}"] = displayName
+                enUsMap["item.${modId}.${registry}.desc"] = description
+                enUsMap["subtitles.${registry}"] = ''
+
+                File elementFile = elementsDir.toPath().resolve("${elementName}.mod.json").toFile()
+                def elementJson = deepClone(templateElement)
+                elementJson.definition.texture = 'cdico'
+                elementJson.definition.name = displayName
+                elementJson.definition.creativeTabs = [[value: 'CUSTOM:DiscThieve']]
+                elementJson.definition.isMusicDisc = true
+                elementJson.definition.musicDiscMusic = [value: "CUSTOM:${registry}"]
+                elementJson.definition.musicDiscDescription = description
+                elementJson.definition.musicDiscLengthInTicks = durationTicks
+                elementJson.definition.musicDiscAnalogOutput = 0
+                writeJson(elementFile, elementJson)
+
+                def expectedFiles = [
+                        "src/main/resources/data/${modId}/jukebox_song/${registry}.json",
+                        "src/main/java/net/mcreator/discthieve/item/${elementName}Item.java",
+                        "src/main/resources/assets/${modId}/models/item/${registry}.json"
+                ]
+
+                def existingModElement = modElements.find {
+                    it instanceof Map && it.type == 'item' && it.registry_name == registry
+                }
+                if (existingModElement) {
+                    existingModElement.name = elementName
+                    existingModElement.compiles = true
+                    existingModElement.locked_code = false
+                    existingModElement.registry_name = registry
+                    existingModElement.metadata = [files: expectedFiles]
+                    updatedCount++
+                } else {
+                    modElements.add([
+                            name         : elementName,
+                            type         : 'item',
+                            compiles     : true,
+                            locked_code  : false,
+                            registry_name: registry,
+                            metadata     : [files: expectedFiles]
+                    ])
+                    createdCount++
+                }
+
+                def existingSoundElement = soundElements.find {
+                    it instanceof Map && it.name == registry
+                }
+                def soundElementPayload = [
+                        name    : registry,
+                        files   : [soundBase],
+                        category: 'music',
+                        subtitle: ''
+                ]
+                if (existingSoundElement) {
+                    existingSoundElement.putAll(soundElementPayload)
+                } else {
+                    soundElements.add(soundElementPayload)
+                }
+
+                String tagValue = "~CUSTOM:${elementName}"
+                if (!musicDiscTag.contains(tagValue)) {
+                    musicDiscTag.add(tagValue)
+                }
+
+                String lootItemName = "${modId}:${registry}"
+                if (!currentLootItemNames.contains(lootItemName)) {
+                    lootEntries.add([
+                            type     : 'minecraft:item',
+                            name     : lootItemName,
+                            weight   : 1,
+                            functions: [[
+                                    function: 'minecraft:set_count',
+                                    count   : [min: 0, max: 1]
+                            ]]
+                    ])
+                    currentLootItemNames.add(lootItemName)
+                }
+
+                processedDiscs.add([
+                        registry   : registry,
+                        displayName: displayName
+                ])
+
+                println "Processed ${sourceFile.name} -> registry '${registry}' (${durationSeconds}s)"
+            } catch (Exception e) {
+                skippedCount++
+                File sourceFile = (File) track.sourceFile
+                println "Skipping ${sourceFile.name}: ${e.message}"
+            }
+        }
+
+        Set<String> currentGeneratedIds = processedDiscs.collect { it.registry }.toSet()
+        Set<String> staleGeneratedIds = soundsJson.keySet()
+                .collect { it.toString() }
+                .findAll { !mcreatorRegisteredSoundIds.contains(it) && !currentGeneratedIds.contains(it) }
+                .toSet()
+
+        staleGeneratedIds.each { staleId ->
+            def oldSoundDef = soundsJson[staleId]
+            if (oldSoundDef instanceof Map && oldSoundDef.sounds instanceof List) {
+                oldSoundDef.sounds.each { snd ->
+                    if (snd instanceof Map && snd.name) {
+                        String namespaced = snd.name.toString()
+                        String rawName = namespaced.contains(':') ? namespaced.split(':', 2)[1] : namespaced
+                        File staleSound = soundsDir.toPath().resolve("${rawName}.ogg").toFile()
+                        if (staleSound.exists()) {
+                            staleSound.delete()
+                        }
+                    }
+                }
+            }
+
+            soundsJson.remove(staleId)
+            langJson.remove("item.${modId}.${staleId}")
+            langJson.remove("item.${modId}.${staleId}.desc")
+            langJson.remove("subtitles.${staleId}")
+            enUsMap.remove("item.${modId}.${staleId}")
+            enUsMap.remove("item.${modId}.${staleId}.desc")
+            enUsMap.remove("subtitles.${staleId}")
+
+            def removedModElements = modElements.findAll {
+                it instanceof Map && it.type == 'item' && it.registry_name == staleId
+            }
+            removedModElements.each { elem ->
+                String elemName = (elem.name ?: '').toString()
+                if (elemName) {
+                    musicDiscTag.remove("~CUSTOM:${elemName}")
+                    File elemFile = elementsDir.toPath().resolve("${elemName}.mod.json").toFile()
+                    if (elemFile.exists()) {
+                        elemFile.delete()
+                    }
+                }
+            }
+            modElements.removeAll(removedModElements)
+            soundElements.removeAll { it instanceof Map && it.name == staleId }
+
+            lootEntries.removeAll {
+                it instanceof Map && it.name == "${modId}:${staleId}"
+            }
+
+            File staleModel = modelsDir.toPath().resolve("${staleId}.json").toFile()
+            if (staleModel.exists()) {
+                staleModel.delete()
+            }
+
+            File staleJukebox = jukeboxDir.toPath().resolve("${staleId}.json").toFile()
+            if (staleJukebox.exists()) {
+                staleJukebox.delete()
+            }
+
+            cleanedCount++
+        }
+
+        if (!staleGeneratedIds.isEmpty()) {
+            def extraElementFiles = (elementsDir.listFiles() ?: [] as File[])
+                    .findAll { it.isFile() && it.name.endsWith('.mod.json') }
+            extraElementFiles.each { f ->
+                try {
+                    def parsed = readJson(f)
+                    String musicRef = parsed?.definition?.musicDiscMusic?.value?.toString()
+                    if (musicRef?.startsWith('CUSTOM:')) {
+                        String refId = musicRef.substring('CUSTOM:'.length())
+                        if (staleGeneratedIds.contains(refId)) {
+                            f.delete()
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        Set<String> activeSoundIds = soundsJson.keySet().collect { it.toString() }.toSet()
+        Set<String> orphanLangIds = new LinkedHashSet<>()
+        langJson.keySet().each { key ->
+            String k = key.toString()
+            if (k.startsWith("item.${modId}.") && !k.endsWith('.desc')) {
+                String id = k.substring("item.${modId}.".length())
+                boolean hasDesc = langJson.containsKey("item.${modId}.${id}.desc")
+                boolean hasSubtitle = langJson.containsKey("subtitles.${id}")
+                if (hasDesc && hasSubtitle && !activeSoundIds.contains(id) && !mcreatorRegisteredItemIds.contains(id)) {
+                    orphanLangIds.add(id)
+                }
+            }
+        }
+
+        orphanLangIds.each { orphanId ->
+            langJson.remove("item.${modId}.${orphanId}")
+            langJson.remove("item.${modId}.${orphanId}.desc")
+            langJson.remove("subtitles.${orphanId}")
+            enUsMap.remove("item.${modId}.${orphanId}")
+            enUsMap.remove("item.${modId}.${orphanId}.desc")
+            enUsMap.remove("subtitles.${orphanId}")
+        }
+
+        mcreator.mod_elements = modElements
+        mcreator.sound_elements = soundElements
+        mcreator.tag_elements = tagElements
+        tagElements['ITEMS:minecraft:music_discs'] = musicDiscTag
+        languageMap.en_us = enUsMap
+        mcreator.language_map = languageMap
+
+        writeJson(soundsJsonFile, soundsJson)
+        writeJson(langFile, langJson)
+        writeJson(lootTableFile, lootJson)
+        writeJson(mcreatorFile, mcreator)
+
+        Set<String> legacyRuntimeIds = soundsJson.keySet()
+            .collect { it.toString() }
+            .findAll { !mcreatorRegisteredSoundIds.contains(it) }
+            .toSet()
+
+        processedDiscs.each { legacyRuntimeIds.add(it.registry) }
+
+        def runtimeDiscs = legacyRuntimeIds
+            .findAll { !mcreatorRegisteredItemIds.contains(it) }
+            .collect { [
+                registry   : it,
+                displayName: (langJson["item.${modId}.${it}"] ?: it).toString()
+            ] }
+            .sort { a, b -> a.registry <=> b.registry }
+
+        def runtimeSounds = legacyRuntimeIds
+            .findAll { !mcreatorRegisteredSoundIds.contains(it) }
+            .collect { [registry: it] }
+            .sort { a, b -> a.registry <=> b.registry }
+
+        String generatedClass = """package net.mcreator.discthieve.init;
+
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.registries.DeferredItem;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.item.Item;
+
+import net.mcreator.discthieve.DiscthieveMod;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public final class GeneratedDiscsRegistry {
+	private GeneratedDiscsRegistry() {
+	}
+
+	public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(DiscthieveMod.MODID);
+	public static final DeferredRegister<SoundEvent> SOUNDS = DeferredRegister.create(Registries.SOUND_EVENT, DiscthieveMod.MODID);
+	private static final List<DeferredItem<Item>> GENERATED_DISC_ITEMS = new ArrayList<>();
+
+	static {
+${runtimeDiscs.collect { d -> "\t\tGENERATED_DISC_ITEMS.add(ITEMS.register(\"${javaStringLiteral(d.registry)}\", () -> new Item(new Item.Properties().jukeboxPlayable(ResourceKey.create(Registries.JUKEBOX_SONG, ResourceLocation.fromNamespaceAndPath(DiscthieveMod.MODID, \"${javaStringLiteral(d.registry)}\"))))));" }.join('\n')}
+${runtimeSounds.collect { d -> "\t\tSOUNDS.register(\"${javaStringLiteral(d.registry)}\", () -> SoundEvent.createVariableRangeEvent(ResourceLocation.fromNamespaceAndPath(DiscthieveMod.MODID, \"${javaStringLiteral(d.registry)}\")));" }.join('\n')}
+	}
+
+	public static void register(IEventBus modEventBus) {
+		ITEMS.register(modEventBus);
+		SOUNDS.register(modEventBus);
+		modEventBus.addListener(GeneratedDiscsRegistry::addToCreativeTab);
+	}
+
+	private static void addToCreativeTab(BuildCreativeModeTabContentsEvent event) {
+		if (event.getTabKey() == DiscthieveModTabs.DISC_THIEVE.getKey()) {
+			for (DeferredItem<Item> deferredItem : GENERATED_DISC_ITEMS) {
+				event.accept(deferredItem.get());
+			}
+		}
+	}
+}
+"""
+
+        generatedRegistryJava.parentFile.mkdirs()
+        generatedRegistryJava.setText(generatedClass, 'UTF-8')
+
+        println ''
+        println 'generateDiscs summary:'
+        println "  Created items: ${createdCount}"
+        println "  Updated items: ${updatedCount}"
+        println "  Skipped files: ${skippedCount}"
+        println "  Cleaned stale ids: ${cleanedCount}"
+        println "  Runtime registered discs: ${runtimeDiscs.size()}"
+        println "  Backup folder: ${backupRoot}"
+    }
 }
 
 apply from: 'mcreator.gradle'

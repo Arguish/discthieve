@@ -1,0 +1,29 @@
+# Build outputs and caches
+build/
+bin/
+.gradle/
+
+# MCreator local state and automatic backups
+.mcreator/
+
+# Run/debug runtime files
+run/
+
+# IDE/editor local files
+.idea/
+.vscode/
+.eclipse/
+.settings/
+.classpath
+.project
+*.launch
+*.iml
+
+# OS noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Local source music folder (keep guide only)
+musica/*
+!musica/README.txt
