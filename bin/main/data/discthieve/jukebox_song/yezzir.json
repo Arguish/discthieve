@@ -1,0 +1,8 @@
+{
+  "comparator_output": 0,
+  "description": {
+    "translate": "item.discthieve.yezzir.desc"
+  },
+  "length_in_seconds": 106,
+  "sound_event": "discthieve:yezzir"
+}

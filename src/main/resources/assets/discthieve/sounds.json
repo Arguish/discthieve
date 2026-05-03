@@ -1,0 +1,83 @@
+{
+  "abracadabragaga": {
+    "subtitle": "subtitles.abracadabragaga",
+    "sounds": [
+      {
+        "name": "discthieve:lady_gaga_-_abracadabra",
+        "stream": true
+      }
+    ]
+  },
+  "yezzir": {
+    "sounds": [
+      {
+        "name": "discthieve:bbno_-_yezzir",
+        "stream": true
+      }
+    ]
+  },
+  "rave": {
+    "sounds": [
+      {
+        "name": "discthieve:dxrk_daku_-_rave",
+        "stream": true
+      }
+    ]
+  },
+  "dawgs": {
+    "sounds": [
+      {
+        "name": "discthieve:hanumankind_kalmi_-_big_dawgs",
+        "stream": true
+      }
+    ]
+  },
+  "punk": {
+    "sounds": [
+      {
+        "name": "discthieve:joey_valence__brae_-_punk_tactics",
+        "stream": true
+      }
+    ]
+  },
+  "rite": {
+    "sounds": [
+      {
+        "name": "discthieve:king_of_none_vvn_-_rite_of_the_seeker",
+        "stream": true
+      }
+    ]
+  },
+  "dance": {
+    "sounds": [
+      {
+        "name": "discthieve:sonny_-_dance_for_me",
+        "stream": false
+      }
+    ]
+  },
+  "ad": {
+    "sounds": [
+      {
+        "name": "discthieve:andreadeath",
+        "stream": false
+      }
+    ]
+  },
+  "as": {
+    "sounds": [
+      {
+        "name": "discthieve:andreastep",
+        "stream": false
+      }
+    ]
+  },
+  "av": {
+    "sounds": [
+      {
+        "name": "discthieve:andreavoice",
+        "stream": false
+      }
+    ]
+  }
+}
